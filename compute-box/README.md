@@ -125,6 +125,10 @@ Every call needs `Authorization: Bearer <api key>`; without a valid key it retur
 | `POST /v1/projects/{project}/operations/{name}/jobs` | Run one. Body `{"machine", "input"}`, optional `Idempotency-Key`. With `Accept: text/event-stream` the job streams until it ends. |
 | `GET /v1/jobs/{id}` | A job's status, output or error. |
 | `GET /v1/jobs/{id}/events` | Replay a job's stream, for clients that dropped. |
+| `POST /v1/projects/{project}/operations/{name}/sessions` | Start a migration session; body `{machine, input, batch: {limit, key, instruction}}`. Operation output must be an array of records. |
+| `GET /v1/sessions/{id}` | Read owned session metadata, pending job, sequence and completion status. |
+| `POST /v1/sessions/{id}/next` | Body `{}` (or `{retry:true}` for a failed attempt). Return the pending job or queue the next batch. |
+| `POST /v1/sessions/{id}/ack` | Body `{job_id}`. Commit the successful pending job's continuation state after destination storage; safe to repeat. |
 | `GET /v1/machines` | Machines, whether online, queue length. |
 | `PUT /v1/machines/{machine}/programs` | Replace a machine's installation map; creates an offline machine if needed. |
 | `GET /v1/machines/{machine}/programs` | Read its installation map. |

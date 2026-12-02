@@ -20,25 +20,29 @@ const (
 )
 
 type Job struct {
-	ID             string          `json:"job_id"`
-	UserID         int64           `json:"-"`
-	Project        string          `json:"project"`
-	Operation      string          `json:"operation"`
-	Machine        string          `json:"machine"`
-	Input          json.RawMessage `json:"input"`
-	Definition     Definition      `json:"-"`
-	Status         string          `json:"status"`
-	Output         json.RawMessage `json:"output,omitempty"`
-	ErrorCode      string          `json:"-"`
-	ErrorMessage   string          `json:"-"`
-	OutcomeUnknown bool            `json:"outcome_unknown,omitempty"`
-	IdempotencyKey string          `json:"-"`
-	Model          string          `json:"model,omitempty"`
-	CreatedAt      string          `json:"created_at"`
-	StartedAt      string          `json:"started_at,omitempty"`
-	FinishedAt     string          `json:"finished_at,omitempty"`
-	CostUSD        float64         `json:"cost_usd"`
-	Steps          int             `json:"steps"`
+	PartialAcknowledged bool            `json:"partial_acknowledged"`
+	Batch               *BatchOptions   `json:"batch,omitempty"`
+	State               AgentState      `json:"-"`
+	SessionID           string          `json:"session_id,omitempty"`
+	ID                  string          `json:"job_id"`
+	UserID              int64           `json:"-"`
+	Project             string          `json:"project"`
+	Operation           string          `json:"operation"`
+	Machine             string          `json:"machine"`
+	Input               json.RawMessage `json:"input"`
+	Definition          Definition      `json:"-"`
+	Status              string          `json:"status"`
+	Output              json.RawMessage `json:"output,omitempty"`
+	ErrorCode           string          `json:"-"`
+	ErrorMessage        string          `json:"-"`
+	OutcomeUnknown      bool            `json:"outcome_unknown,omitempty"`
+	IdempotencyKey      string          `json:"-"`
+	Model               string          `json:"model,omitempty"`
+	CreatedAt           string          `json:"created_at"`
+	StartedAt           string          `json:"started_at,omitempty"`
+	FinishedAt          string          `json:"finished_at,omitempty"`
+	CostUSD             float64         `json:"cost_usd"`
+	Steps               int             `json:"steps"`
 }
 
 // Done reports whether the job reached a final status.
@@ -48,15 +52,33 @@ func (j *Job) Done() bool {
 
 func (s *Store) CreateJob(ctx context.Context, j *Job) error {
 	def, _ := json.Marshal(j.Definition)
+	batch, _ := json.Marshal(j.Batch)
+	state, _ := json.Marshal(j.State)
 	var key any
 	if j.IdempotencyKey != "" {
 		key = j.IdempotencyKey
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO jobs (id, user_id, project, operation, machine, input, definition, status, idempotency_key, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		j.ID, j.UserID, j.Project, j.Operation, j.Machine, string(j.Input), string(def), j.Status, key, j.CreatedAt)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO jobs (id,user_id,project,operation,machine,input,definition,status,idempotency_key,created_at,batch,agent_state,session_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		j.ID, j.UserID, j.Project, j.Operation, j.Machine, string(j.Input), string(def), j.Status, key, j.CreatedAt, string(batch), string(state), j.SessionID)
+	if err != nil {
+		return err
+	}
+	if j.SessionID != "" {
+		res, err := tx.ExecContext(ctx, `UPDATE execution_sessions SET pending_job=? WHERE id=? AND user_id=? AND pending_job='' AND status='active'`, j.ID, j.SessionID, j.UserID)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n != 1 {
+			return utils.NewError(409, "session_conflict", "session already has a job or is complete")
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) StartJob(ctx context.Context, id, model string) error {
@@ -82,19 +104,26 @@ const jobColumns = `j.id, j.user_id, j.project, j.operation, j.machine, j.input,
 	j.output, j.error_code, j.error_message, j.outcome_unknown, j.idempotency_key, j.model,
 	j.created_at, j.started_at, j.finished_at,
 	(SELECT COALESCE(SUM(cost_usd), 0) FROM model_usage u WHERE u.job_id = j.id),
-	(SELECT COUNT(*) FROM job_steps st WHERE st.job_id = j.id)`
+	(SELECT COUNT(*) FROM job_steps st WHERE st.job_id = j.id), j.batch, j.agent_state, j.session_id, j.partial_acknowledged`
 
 func scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
 	var input, def string
+	var batch, state string
 	var output, errCode, errMsg, key, model, started, finished sql.NullString
 	err := row.Scan(&j.ID, &j.UserID, &j.Project, &j.Operation, &j.Machine, &input, &def, &j.Status,
 		&output, &errCode, &errMsg, &j.OutcomeUnknown, &key, &model,
-		&j.CreatedAt, &started, &finished, &j.CostUSD, &j.Steps)
+		&j.CreatedAt, &started, &finished, &j.CostUSD, &j.Steps, &batch, &state, &j.SessionID, &j.PartialAcknowledged)
 	if err != nil {
 		return nil, err
 	}
 	j.Input = json.RawMessage(input)
+	if err := json.Unmarshal([]byte(batch), &j.Batch); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(state), &j.State); err != nil {
+		return nil, err
+	}
 	json.Unmarshal([]byte(def), &j.Definition)
 	if output.Valid {
 		j.Output = json.RawMessage(output.String)

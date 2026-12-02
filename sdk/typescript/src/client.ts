@@ -10,6 +10,8 @@
 import { z } from "zod";
 import { SonicError } from "./errors.js";
 import { events } from "./sse.js";
+import { Batch, Migration, batchOptions, checkMaxBatches, envelope, recoverBatch } from "./extraction.js";
+import type { BatchOptions, MigrationOptions, Session, ExtractionTransport } from "./extraction.js";
 
 /** The hosted compute-box, used when neither `url` nor SONIC_URL is set. */
 export const DEFAULT_URL = "https://app.sonicscrew.click";
@@ -82,7 +84,12 @@ export interface Definition {
 export type Operation<I extends z.ZodObject, O extends z.ZodType> = ((
   input: z.input<I>,
   options?: RunOptions,
-) => Promise<z.output<O>>) & { readonly definition: Definition };
+) => Promise<z.output<O>>) & { readonly definition: Definition } & (z.output<O> extends unknown[] ? {
+  batch(input: z.input<I>, options: BatchOptions & RunOptions): Promise<Batch<z.output<O>>>;
+  migrate(input: z.input<I>, options: MigrationOptions): Promise<Migration<z.output<O>>>;
+  recoverBatch(jobId: string): Promise<Batch<z.output<O>>>;
+  resume(sessionId: string, options?: { maxBatches?: number; onStep?: (step: Step) => void }): Promise<Migration<z.output<O>>>;
+} : {});
 
 export class Sonic {
   readonly project: string;
@@ -92,6 +99,7 @@ export class Sonic {
   readonly url: string;
   private readonly apiKey?: string;
   private readonly operations = new Map<string, Definition>();
+  private readonly outputs = new Map<string, z.ZodType>();
 
   constructor(options: SonicOptions) {
     this.project = options.project;
@@ -115,6 +123,7 @@ export class Sonic {
       output: z.toJSONSchema(spec.output),
     };
     this.operations.set(spec.name, definition);
+    this.outputs.set(spec.name, spec.output);
 
     const run = async (input: z.input<I>, options: RunOptions = {}): Promise<z.output<O>> => {
       const parsed = spec.input.safeParse(input);
@@ -124,7 +133,50 @@ export class Sonic {
       if (!result.success) throw new SonicError("output_invalid", `${spec.name}: ${result.error.message}`, jobId);
       return result.data;
     };
-    return Object.assign(run, { definition });
+    const parseInput = (input: unknown) => {
+      const value = spec.input.safeParse(input);
+      if (!value.success) throw new SonicError("invalid_input", value.error.message);
+      return value.data;
+    };
+    const parseRecords = (records: unknown, jobId: string): unknown[] => {
+      const result = spec.output.safeParse(records);
+      if (!result.success || !Array.isArray(result.data)) throw new SonicError("output_invalid", result.success ? "expected records array" : result.error.message, jobId);
+      return result.data;
+    };
+    const requireArray = () => {
+      if ((definition.output as { type?: string }).type !== "array") throw new SonicError("invalid_input", "batch operations must return an array of records");
+    };
+    const transport = this.extractionTransport();
+    return Object.assign(run, { definition,
+      batch: async (input: unknown, options: BatchOptions & RunOptions) => {
+        requireArray();
+        const batch = batchOptions(options.limit, options.key, options.instruction);
+        let result;
+        try { result = await this.runJob(spec.name, parseInput(input), options, batch); }
+        catch (error) {
+          if (!(error instanceof SonicError) || !error.partialRecords.length) throw error;
+          return new Batch(parseRecords(error.partialRecords, error.jobId!), error.jobId!, false, error.message, error);
+        }
+        const output = envelope(result.output, result.jobId!);
+        return new Batch(parseRecords(output.records, result.jobId!), result.jobId!, output.done, output.reason);
+      },
+      migrate: async (input: unknown, options: MigrationOptions) => {
+        requireArray(); checkMaxBatches(options.maxBatches);
+        const batch = batchOptions(options.batchSize, options.key, options.instruction);
+        const machine = options.machine ?? this.machine;
+        if (!machine) throw new SonicError("invalid_input", "machine is required");
+        const data = await transport.json<Session>("POST", `/v1/projects/${this.project}/operations/${spec.name}/sessions`,
+          { machine, input: parseInput(input), batch });
+        return new Migration(transport, data, parseRecords, options);
+      },
+      recoverBatch: (jobId: string) => recoverBatch(transport, this.project, spec.name, jobId, parseRecords),
+      resume: async (sessionId: string, options = {}) => {
+        requireArray();
+        const data = await transport.json<Session>("GET", `/v1/sessions/${sessionId}`);
+        if (data.project !== this.project || data.operation !== spec.name) throw new SonicError("invalid_input", "session belongs to another operation");
+        return new Migration(transport, data, parseRecords, options);
+      },
+    }) as unknown as Operation<I, O>;
   }
 
   definitions(): Definition[] {
@@ -152,22 +204,50 @@ export class Sonic {
     return (await r.json()).machines;
   }
 
-  private async runJob(name: string, input: unknown, options: RunOptions) {
+  async resume(sessionId: string, options: { maxBatches?: number; onStep?: (step: Step) => void } = {}): Promise<Migration<unknown[]>> {
+    checkMaxBatches(options.maxBatches);
+    const transport = this.extractionTransport();
+    const data = await transport.json<Session>("GET", `/v1/sessions/${sessionId}`);
+    if (data.project !== this.project) throw new SonicError("invalid_input", "session belongs to another project");
+    const schema = this.outputs.get(data.operation);
+    return new Migration(transport, data, (records, jobId) => {
+      const value = schema ? schema.safeParse(records) : { success: true as const, data: records };
+      if (!value.success || !Array.isArray(value.data)) throw new SonicError("output_invalid", "invalid resumed records", jobId);
+      return value.data;
+    }, options);
+  }
+
+  private extractionTransport(): ExtractionTransport {
+    return {
+      json: async <T>(method: string, path: string, body?: unknown): Promise<T> => (await this.request(method, path, body)).json(),
+      follow: (jobId, onStep) => this.followJob(jobId, onStep),
+    };
+  }
+
+  private async followJob(jobId: string, onStep?: (step: Step) => void): Promise<unknown> {
+    const response = await this.request("GET", `/v1/jobs/${jobId}/events`);
+    return (await this.followResponse(response, jobId, onStep)).output;
+  }
+
+  private async runJob(name: string, input: unknown, options: RunOptions, batch?: BatchOptions) {
     const machine = options.machine ?? this.machine;
     if (!machine) throw new SonicError("invalid_input", `${name}: no machine given and no default set`);
     const headers: Record<string, string> = { Accept: "text/event-stream" };
     if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
 
-    const r = await this.request("POST", `/v1/projects/${this.project}/operations/${name}/jobs`, { machine, input }, headers);
-    let jobId: string | undefined;
+    const r = await this.request("POST", `/v1/projects/${this.project}/operations/${name}/jobs`, { machine, input, ...(batch ? { batch } : {}) }, headers);
+    return this.followResponse(r, undefined, options.onStep);
+  }
+
+  private async followResponse(r: Response, jobId?: string, onStep?: (step: Step) => void) {
     try {
       for await (const [event, data] of events(r.body!)) {
         jobId = data.job_id ?? jobId;
-        if (event === "step") options.onStep?.({ n: data.n, description: data.description });
+        if (event === "step") onStep?.({ n: data.n, description: data.description });
         else if (event === "succeeded") return { output: data.output as unknown, jobId };
         else if (event === "failed" || event === "cancelled") {
           const err = data.error ?? { code: event, message: `job ${event}` };
-          throw new SonicError(err.code, err.message, jobId);
+          throw new SonicError(err.code, err.message, jobId, Array.isArray(data.partial_records) ? data.partial_records : []);
         }
       }
     } catch (e) {

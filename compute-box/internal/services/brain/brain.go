@@ -13,13 +13,21 @@ import (
 
 // Task is one job as a brain sees it.
 type Task struct {
-	UserID     int64 // owner of the job; model usage is charged to them
-	JobID      string
-	Project    string
-	Definition store.Definition
-	Input      json.RawMessage
-	Screen     hub.Screen
-	MaxSteps   int
+	Batch       *store.BatchOptions
+	State       store.AgentState
+	KeepHistory bool
+	UserID      int64 // owner of the job; model usage is charged to them
+	JobID       string
+	Project     string
+	Definition  store.Definition
+	Input       json.RawMessage
+	Screen      hub.Screen
+	MaxSteps    int
+}
+
+// StateEnv is optional so scripted brains and existing Env implementations stay valid.
+type StateEnv interface {
+	SaveState(context.Context, store.AgentState) error
 }
 
 // Env is the brain's only window onto the machine.

@@ -18,5 +18,6 @@ from sonic_screwdriver.client import Sonic, Step, Machine
 from sonic_screwdriver.programs import Program, InstalledProgram
 from sonic_screwdriver.errors import SonicError
 from sonic_screwdriver.operation import Operation
+from sonic_screwdriver.extraction import Batch, Migration
 
-__all__ = ["Sonic", "Operation", "Step", "SonicError", "Machine", "Program", "InstalledProgram"]
+__all__ = ["Sonic", "Operation", "Step", "SonicError", "Machine", "Program", "InstalledProgram", "Batch", "Migration"]

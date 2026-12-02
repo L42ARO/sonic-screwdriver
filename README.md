@@ -33,7 +33,8 @@
 ---
 
 **sonic-screwdriver turns a desktop program that has no API into one you can call from
-code.** You describe a task as a typed function, such as "look up patient P-1004". An AI
+code, to integrate with it or migrate data out.** You describe a task as a typed
+function, such as "look up patient P-1004". An AI
 agent then carries it out on the real program, the way a person would: it looks at the
 screen and uses the mouse and keyboard.
 
@@ -91,7 +92,7 @@ the agent, self-hosting, and security.
 | **[compute-box](compute-box)** | The server. It holds projects, operations, machines and API keys, runs the model loop, and has a web dashboard with jobs, step-by-step screenshots, a playground and spend tracking. It runs on SQLite, in a single Docker container. |
 | **[local-agent](local-agent)** | The hands and eyes: a small Windows tray app that takes screenshots and clicks and types exactly as told. It has no AI of its own. It connects outward with a per-machine token and updates itself with signed releases. |
 | **[sdk](sdk)** | Python, TypeScript and Go clients: operations as typed functions, input and output validation, streamed progress, stable error codes. |
-| **[test-target](test-target)** | Fake legacy apps to practise on: DentaSoft (dental records) and StockPilot (inventory). |
+| **[test-target](test-target)** | Fake legacy apps to practise on: DentaSoft (dental records), StockPilot (inventory), LedgerDesk (a wide accounting register) and PermitVault (an exact-reference permit archive). |
 | **[test-source](test-source)** | Sample clinic backends in all three languages that call DentaSoft through the SDKs. |
 | **[evals](evals)** | Repeatable end-to-end runs that measure success rate, time and cost. |
 
@@ -101,6 +102,13 @@ the agent, self-hosting, and security.
   on the program's side.
 - **Typed operations.** Inputs and outputs are validated on both ends, and results come
   back as structured data, not text.
+- **Batch retrieval and resumable extraction (prototype).** Python, TypeScript and Go
+  operations returning arrays/slices can retrieve bounded batches or carry a guide, scratchpad and conversation
+  across migration jobs. Your SDK code saves results and acknowledges delivery. See
+  the [Python](sdk/python/#batch-retrieval-and-resumable-migration),
+  [TypeScript](sdk/typescript/#batch-retrieval-and-migrations) and
+  [Go](sdk/go/#batch-retrieval-and-migrations) SDKs. Extraction quality and
+  coverage are measured against the [synthetic targets](evals/#batch-and-migration-extraction).
 - **Programs and machines.** A project names the programs it uses, and each machine says
   where they're installed. The agent opens, finds and focuses windows as needed.
 - **Safe by default.**
@@ -111,6 +119,44 @@ the agent, self-hosting, and security.
   watch them live in the dashboard.
 - **Self-updating agent.** Agent updates are signed with the project's release key. The
   agent asks before installing one and waits until no job is running.
+
+## Extraction performance
+
+These are **historical baseline measurements from November 30, 2026**, using the Python
+client with `gpt-6-luna`, low reasoning, and one recorded run per target and mode.
+They measure the model/UI workflow, **not relative Python, TypeScript or Go SDK speed**.
+Underfilled requests and failed migrations are included.
+
+Batch requests asked for five records. The left panel shows the fraction captured
+correctly and delivered; the right panel shows correct delivered records per minute.
+
+![Batch baseline: DentaSoft delivered 2 of 5 requested records, StockPilot 5 of 5, LedgerDesk 5 of 5, and PermitVault 0 of 5.](.github/benchmarks/batch-performance.svg)
+
+Migration coverage uses the entire synthetic source as its denominator. The nominal
+600-second budget was checked between jobs, so a run could exceed it by an active job
+or fail earlier. Only StockPilot completed its full source in this baseline.
+
+![Migration baseline: DentaSoft delivered 0 of 12 records, StockPilot 46 of 46, LedgerDesk 10 of 384, and PermitVault 3 of 72.](.github/benchmarks/migration-performance.svg)
+
+**Captured** means a complete record saved by the agent and checked against the fixture.
+**Delivered** means it reached the SDK destination in that original run. Failed-job drafts
+were audited afterward; offline recovery is not reclassified as original delivery.
+All delivered baseline records matched every requested field; empty deliveries have
+no accuracy score. PermitVault's scope was `PV-0000` through `PV-0999`, not an unknown
+unbounded archive.
+
+The baseline predates the partial-result delivery fix and later foreground-input guard.
+The full four-target matrix has **not** been rerun after those fixes. Subsequent focused
+desktop checks verified the corrected delivery path:
+
+| Post-fix DentaSoft desktop check | Captured → delivered | Field accuracy | Result |
+|---|---:|---:|---|
+| Normal one-patient extraction | 1 → 1 | 12/12 correct | Passed |
+| Disconnect agent after capture | 1 → 1 | 12/12 correct | Partial output delivered and replayed; failed checkpoint stayed uncommitted |
+
+Those checks validate delivery, not full-source migration completeness. For the data,
+method and reproduction commands, see the [benchmark snapshot](evals/benchmarks/2026-11-30-baseline.json)
+and [benchmark notes](evals/benchmarks/README.md).
 
 ## Quick start
 
@@ -160,6 +206,8 @@ The docs site is in [`docs/`](docs) (Starlight): `cd docs; npm install; npm run 
 | `test-source/*-clinic-backend/` | The same clinic backend in Python (FastAPI), TypeScript (Express + Zod) and Go |
 | `test-target/dentasoft/` | DentaSoft, a fake 1998 dental records program (Tkinter, deliberately laggy) |
 | `test-target/stockpilot/` | StockPilot, a fake inventory program |
+| `test-target/ledgerdesk/` | LedgerDesk, a dense accounting register with two-axis scrolling and detail tabs |
+| `test-target/permitvault/` | PermitVault, a sparse permit archive searched one exact reference at a time |
 | `evals/` | End-to-end evaluation suites: `python evals/run.py dentasoft --cold-start` |
 
 </details>
@@ -189,9 +237,9 @@ The docs site is in [`docs/`](docs) (Starlight): `cd docs; npm install; npm run 
 - [ ] More AI providers besides OpenAI, such as Claude and Kimi
 - [ ] SDKs for more languages besides Python, TypeScript and Go, such as C#, Java and Rust
 - [ ] An MCP server, so developers can set up projects, machines and operations from their AI coding tools
-- [ ] Data migration: use the agent to extract records from old software that has no API
-      or export, to move them into a new system
-- [ ] Batch operations: many reads or inserts in one job, instead of one job per record
+- [x] Python, TypeScript and Go batch retrieval and resumable extraction with destination acknowledgments
+- [ ] Improve migration coverage and speed across all four synthetic targets
+- [ ] Batch inserts into legacy applications
 - [ ] Recording and replaying click paths, to cut the time and cost of repeated operations
 - [ ] A generated OpenAPI spec and a `sonic` CLI
 

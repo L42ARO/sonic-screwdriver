@@ -10,6 +10,7 @@ export class SonicError extends Error {
     readonly code: string,
     message: string,
     readonly jobId?: string,
+    readonly partialRecords: unknown[] = [],
   ) {
     super(`${code}: ${message}`);
     this.name = "SonicError";

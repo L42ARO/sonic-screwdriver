@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
@@ -28,9 +29,11 @@ type Service struct {
 	jobTimeout time.Duration
 	maxSteps   int
 
-	streams streams
-	mu      sync.Mutex
-	queues  map[hub.Machine]*queue
+	streams      streams
+	sessionMu    sync.Mutex
+	submissionMu sync.Mutex
+	mu           sync.Mutex
+	queues       map[hub.Machine]*queue
 }
 
 type Options struct {
@@ -68,6 +71,10 @@ func (s *Service) Recover(ctx context.Context) error {
 
 // Submission is a request to run an operation.
 type Submission struct {
+	Batch          *store.BatchOptions
+	SessionID      string
+	Snapshot       *store.Definition
+	State          store.AgentState
 	Project        string
 	Operation      string
 	Machine        string
@@ -78,18 +85,30 @@ type Submission struct {
 // Submit validates and queues a job. With an idempotency key that was used before, it
 // returns the original job instead of creating another.
 func (s *Service) Submit(ctx context.Context, userID int64, sub Submission) (*store.Job, error) {
+	s.submissionMu.Lock()
+	defer s.submissionMu.Unlock()
+	if len(sub.Input) == 0 {
+		sub.Input = json.RawMessage(`{}`)
+	}
 	if sub.IdempotencyKey != "" {
 		if j, err := s.store.JobByIdempotencyKey(ctx, userID, sub.IdempotencyKey); err != nil {
 			return nil, err
 		} else if j != nil {
-			if j.Project != sub.Project || j.Operation != sub.Operation {
+			var previous, current any
+			json.Unmarshal(j.Input, &previous)
+			json.Unmarshal(sub.Input, &current)
+			if j.Project != sub.Project || j.Operation != sub.Operation || j.Machine != sub.Machine || !reflect.DeepEqual(j.Batch, sub.Batch) || !reflect.DeepEqual(previous, current) {
 				return nil, utils.NewError(http.StatusConflict, "idempotency_conflict",
-					"this Idempotency-Key was already used for a different operation")
+					"this Idempotency-Key was already used for a different request")
 			}
 			return j, nil
 		}
 	}
 	def, err := s.store.GetOperation(ctx, userID, sub.Project, sub.Operation)
+	if sub.Snapshot != nil {
+		def = sub.Snapshot
+		err = nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -109,8 +128,16 @@ func (s *Service) Submit(ctx context.Context, userID int64, sub Submission) (*st
 	if !s.hub.Online(hub.Machine{User: userID, Name: sub.Machine}) {
 		return nil, utils.NewError(http.StatusServiceUnavailable, "machine_offline", sub.Machine+" is not connected")
 	}
+	if sub.Batch != nil {
+		wrapped, err := batchDefinition(*def, sub.Batch)
+		if err != nil {
+			return nil, err
+		}
+		def = &wrapped
+	}
 
 	j := &store.Job{
+		Batch: sub.Batch, SessionID: sub.SessionID, State: sub.State,
 		ID: utils.NewID("job"), UserID: userID,
 		Project: sub.Project, Operation: sub.Operation, Machine: sub.Machine,
 		Input: sub.Input, Definition: *def, Status: store.StatusQueued,
@@ -223,6 +250,7 @@ func (s *Service) run(j *store.Job) {
 	}
 	env := &env{svc: s, job: j, stream: st, programs: programs, installed: installed}
 	output, err := s.brain.Run(ctx, brain.Task{
+		Batch: j.Batch, State: j.State, KeepHistory: j.SessionID != "",
 		UserID: j.UserID, JobID: j.ID, Project: j.Project, Definition: j.Definition, Input: j.Input,
 		Screen: screen, MaxSteps: s.maxSteps,
 	}, env)
@@ -272,6 +300,7 @@ func finalEvent(j *store.Job) Event {
 			"job_id": j.ID, "output": j.Output, "steps": j.Steps, "cost_usd": j.CostUSD, "model": j.Model}}
 	}
 	return Event{j.Status, map[string]any{
+		"partial_records": j.State.Records,
 		"job_id":          j.ID,
 		"error":           map[string]any{"code": j.ErrorCode, "message": j.ErrorMessage},
 		"outcome_unknown": j.OutcomeUnknown, "steps": j.Steps, "cost_usd": j.CostUSD,

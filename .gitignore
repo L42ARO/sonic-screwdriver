@@ -14,6 +14,7 @@ dist/
 .venv/
 __pycache__/
 *.egg-info/
+sdk/python/build/
 
 # runtime data
 compute-box/data/

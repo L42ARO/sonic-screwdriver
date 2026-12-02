@@ -1,0 +1,80 @@
+---
+title: Batch retrieval and migration
+description: Extract bounded batches or traverse a legacy source with resumable sessions in Python, TypeScript and Go.
+---
+
+Batch retrieval runs one bounded job, such as getting the ten most recent records.
+A migration requests successive jobs until the caller's scope is exhausted. Both use
+the same array-output operation, field schema and navigation guide.
+
+Describe how to discover records: a paginated list, scrolling grid, search prefixes,
+or a bounded reference range. Include buttons and tabs when useful. You do not need
+to enumerate the record IDs. Sparse search requires explicit bounds: a long run of
+missing references does not establish exhaustion.
+
+## Python
+
+After declaring and syncing an operation that returns `list[Record]`:
+
+```python
+batch = await records.batch(limit=10, key="id", instruction="Get the newest entries")
+await destination.upsert_many(batch.records)
+
+migration = await records.migrate(
+    batch_size=10, key="id", instruction="Extract every entry in the register"
+)
+save_session_id(migration.id)
+async for batch in migration:
+    await destination.upsert_many(batch.records)
+    await batch.ack()  # after destination commit
+    if batch.partial:
+        raise batch.error
+
+# Reconnect after declaring the same operation for typed output:
+migration = await project.resume(saved_session_id)
+```
+
+`destination` and `save_session_id` represent storage supplied by your application.
+The backend retains execution notes, history and pending job output; it does not
+create a destination dataset for you.
+
+## TypeScript and Go
+
+TypeScript array-output operations expose `batch(input, { limit, key, instruction })`,
+`migrate(input, { batchSize, key, instruction })`, `resume(sessionId)` and
+`recoverBatch(jobId)`. Iterate with `for await`, persist records, then call `batch.ack()`.
+
+Go slice-output operations expose `Batch`, `Migrate`, `Resume` and `RecoverBatch`.
+Read with `migration.Next(ctx)` until `io.EOF`, or use `migration.Batches(ctx)`.
+Persist `batch.Records`, then call `batch.Ack(ctx)`.
+
+Complete typed examples are in the
+[Python](https://github.com/L42ARO/sonic-screwdriver/tree/main/sdk/python/examples),
+[TypeScript](https://github.com/L42ARO/sonic-screwdriver/tree/main/sdk/typescript/examples), and
+[Go](https://github.com/L42ARO/sonic-screwdriver/tree/main/sdk/go/examples) SDK folders.
+
+## Delivery and recovery
+
+Delivery is **at least once**. Upsert by stable source identity, or store destination
+receipts for each session/job. Acknowledgment is idempotent. Unacknowledged output
+replays after reconnection, and requesting the next batch before acknowledgment fails.
+
+Failed jobs with saved records deliver a partial batch with the original error.
+Save those records and acknowledge delivery. That receipt does not commit the failed
+navigation checkpoint or mark the migration complete. Further iteration reports the
+original failure. Explicitly retry with Python `await migration.retry()`, TypeScript
+`migration.retry()`, or Go `migration.Retry()` when appropriate; retry can reread records.
+Recovery helpers return persisted job output without running the desktop again.
+
+Limits are record counts, not page numbers, and range from 1 to 500. A job can yield
+a smaller batch near execution limits. Scratchpad notes and bounded conversation
+history carry across migration jobs; the scratchpad is available to ordinary jobs too.
+Revisiting is guidance for the agent, not a required second pass.
+
+## Validate completeness
+
+The agent's `done` claim is not proof that every source record was extracted. Reconcile
+counts, identities and fields against independent source evidence where available.
+The [README benchmarks](https://github.com/L42ARO/sonic-screwdriver#extraction-performance)
+report coverage separately from accuracy on retrieved records, and retain incomplete
+runs and incorrect completion claims. Full migration reliability remains under development.

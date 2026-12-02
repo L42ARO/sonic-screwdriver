@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/L42ARO/sonic-screwdriver/compute-box/internal/services/brain"
@@ -26,6 +27,10 @@ type env struct {
 
 	mu sync.Mutex
 	n  int
+}
+
+func (e *env) SaveState(ctx context.Context, state store.AgentState) error {
+	return e.svc.store.SaveAgentState(ctx, e.job.UserID, e.job.ID, state)
 }
 
 func (e *env) Act(ctx context.Context, action json.RawMessage, note string) (hub.Result, error) {
@@ -68,6 +73,19 @@ func (e *env) dispatch(ctx context.Context, action json.RawMessage) (hub.Result,
 		return hub.Result{Action: a.Action, ErrorCode: code, Error: message}, nil
 	}
 	switch a.Action {
+	case "type", "key":
+		// Extraction input must never land in an unrelated foreground window.
+		// Stop the job on focus loss; saved partial records remain deliverable.
+		if e.job.Batch != nil && len(e.programs) > 0 {
+			inventory, err := e.svc.hub.Do(ctx, machineOf(e.job), json.RawMessage(`{"action":"list_running_applications"}`))
+			if err != nil {
+				return hub.Result{}, err
+			}
+			if !inventory.OK || !foregroundAllowed(inventory.Data, e.programs, e.installed) {
+				return hub.Result{}, &brain.Error{Code: "focus_lost", Message: "Stopped before keyboard input: the foreground window does not match a configured project program. Saved records remain available as partial output."}
+			}
+		}
+		return e.svc.hub.Do(ctx, machineOf(e.job), action)
 	case "list_programs":
 		catalog := map[string]any{}
 		for id, p := range e.programs {
@@ -99,6 +117,38 @@ func (e *env) dispatch(ctx context.Context, action json.RawMessage) (hub.Result,
 	default:
 		return e.svc.hub.Do(ctx, machineOf(e.job), action)
 	}
+}
+
+func foregroundAllowed(raw json.RawMessage, programs map[string]store.Program, installed map[string]store.InstalledProgram) bool {
+	var inventory struct {
+		Applications []struct {
+			Executable string `json:"executable"`
+			Windows    []struct {
+				Title      string `json:"title"`
+				Foreground bool   `json:"foreground"`
+			} `json:"windows"`
+		} `json:"applications"`
+	}
+	if json.Unmarshal(raw, &inventory) != nil {
+		return false
+	}
+	path := func(s string) string {
+		return strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(s, `\\?\`), "/", `\`))
+	}
+	for _, app := range inventory.Applications {
+		for _, window := range app.Windows {
+			if !window.Foreground {
+				continue
+			}
+			for id := range programs {
+				p, ok := installed[id]
+				if ok && p.Executable != "" && p.WindowTitleContains != "" && path(app.Executable) == path(p.Executable) && strings.Contains(strings.ToLower(window.Title), strings.ToLower(p.WindowTitleContains)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (e *env) Status(text string) {

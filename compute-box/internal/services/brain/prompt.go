@@ -16,6 +16,7 @@ const rules = `You operate a Windows computer to complete one task in a legacy d
 
 How to work:
 - Every action returns a new screenshot taken once the screen stopped changing. Study it before your next action.
+- When inspect_sequence is available, you may group understood read-only navigation that needs no intermediate decision. Inspect each returned observation before deciding further. Do not use sequences for writes or when an unexpected dialog could change what a subsequent click means.
 - Coordinates are pixels in the screenshot: (0, 0) is the top-left corner. Aim for the centre of what you click.
 - Use zoom to read small or unclear text before relying on it. Zoom coordinates are in the same screenshot space.
 - After each action, check that it did what you expected. If not, correct it: misclicks are normal.
@@ -35,8 +36,8 @@ How to work:
 // between calls, so it contains nothing that varies per job.
 func developerMessage(def store.Definition) map[string]any {
 	output, _ := json.MarshalIndent(def.Output, "", "  ")
-	text := fmt.Sprintf("%s\n\n## Task: %s\n%s\n\n%s\n\n## Output\nfinish takes an `output` object matching this JSON Schema:\n%s",
-		rules, def.Name, def.Description, strings.TrimSpace(def.Instructions), output)
+	text := fmt.Sprintf("%s\n\n## Task: %s\n%s\n\n%s\n\n## Output\nThe completed job output must match this JSON Schema. For batch extraction, save_records supplies records and finish supplies only done and reason; the server assembles them. For an ordinary operation, finish supplies the entire output.\n%s",
+		rules+scratchpadRules, def.Name, def.Description, strings.TrimSpace(def.Instructions), output)
 	return map[string]any{
 		"type":    "message",
 		"role":    "developer",
@@ -74,6 +75,9 @@ func tools() []any {
 		"y": map[string]any{"type": "integer", "description": "pixels from the top of the screenshot"},
 	}
 	obj := func(props map[string]any, required ...string) map[string]any {
+		if required == nil {
+			required = []string{}
+		}
 		return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
 	}
 	merge := func(a, b map[string]any) map[string]any {

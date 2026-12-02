@@ -144,18 +144,33 @@ func (p *Project) runJob(ctx context.Context, name string, input any, o runOptio
 		headers["Idempotency-Key"] = o.idempotencyKey
 	}
 	body := map[string]any{"machine": machine, "input": input}
+	if o.batch != nil {
+		body["batch"] = o.batch
+	}
 	resp, err := p.request(ctx, http.MethodPost, "/v1/projects/"+p.Name+"/operations/"+name+"/jobs", body, headers)
 	if err != nil {
 		return nil, "", err
 	}
 	defer resp.Body.Close()
+	return consumeJob(ctx, resp, "", o.onStep)
+}
 
-	var jobID string
+func (p *Project) followJob(ctx context.Context, jobID string, onStep func(Step)) (json.RawMessage, string, error) {
+	resp, err := p.request(ctx, http.MethodGet, "/v1/jobs/"+jobID+"/events", nil, nil)
+	if err != nil {
+		return nil, jobID, err
+	}
+	defer resp.Body.Close()
+	return consumeJob(ctx, resp, jobID, onStep)
+}
+
+func consumeJob(ctx context.Context, resp *http.Response, jobID string, onStep func(Step)) (json.RawMessage, string, error) {
 	for event, data := range events(resp.Body) {
 		var msg struct {
-			JobID  string          `json:"job_id"`
-			Output json.RawMessage `json:"output"`
-			Error  *struct{ Code, Message string }
+			JobID          string          `json:"job_id"`
+			Output         json.RawMessage `json:"output"`
+			Error          *struct{ Code, Message string }
+			PartialRecords json.RawMessage `json:"partial_records"`
 			Step
 		}
 		if err := json.Unmarshal(data, &msg); err != nil {
@@ -166,13 +181,13 @@ func (p *Project) runJob(ctx context.Context, name string, input any, o runOptio
 		}
 		switch event {
 		case "step":
-			if o.onStep != nil {
-				o.onStep(msg.Step)
+			if onStep != nil {
+				onStep(msg.Step)
 			}
 		case "succeeded":
 			return msg.Output, jobID, nil
 		case "failed", "cancelled":
-			e := &Error{Code: event, Message: "job " + event, JobID: jobID}
+			e := &Error{Code: event, Message: "job " + event, JobID: jobID, PartialRecords: msg.PartialRecords}
 			if msg.Error != nil {
 				e.Code, e.Message = msg.Error.Code, msg.Error.Message
 			}
@@ -180,7 +195,7 @@ func (p *Project) runJob(ctx context.Context, name string, input any, o runOptio
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, jobID, newError("cancelled", "%v", ctx.Err())
+		return nil, jobID, &Error{Code: "cancelled", Message: ctx.Err().Error(), JobID: jobID}
 	}
 	return nil, jobID, &Error{Code: "machine_disconnected", Message: "the job's stream ended before it finished", JobID: jobID}
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/L42ARO/sonic-screwdriver/compute-box/internal/services/jobs"
+	"github.com/L42ARO/sonic-screwdriver/compute-box/internal/store"
 	"github.com/L42ARO/sonic-screwdriver/compute-box/internal/utils"
 )
 
@@ -14,14 +15,16 @@ import (
 // until it ends; otherwise it returns the job id at once.
 func (d Deps) createJob(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Machine string          `json:"machine"`
-		Input   json.RawMessage `json:"input"`
+		Batch   *store.BatchOptions `json:"batch"`
+		Machine string              `json:"machine"`
+		Input   json.RawMessage     `json:"input"`
 	}
 	if err := utils.ReadJSON(r, &body); err != nil {
 		utils.WriteError(w, err)
 		return
 	}
 	job, err := d.Jobs.Submit(r.Context(), userOf(r), jobs.Submission{
+		Batch:          body.Batch,
 		Project:        r.PathValue("project"),
 		Operation:      r.PathValue("name"),
 		Machine:        body.Machine,
@@ -50,6 +53,10 @@ func (d Deps) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"job": j}
+	out["scratchpad"] = j.State.Scratchpad
+	if j.Status != store.StatusSucceeded && len(j.State.Records) > 0 {
+		out["partial_records"] = j.State.Records
+	}
 	if j.ErrorCode != "" {
 		out["error"] = map[string]string{"code": j.ErrorCode, "message": j.ErrorMessage}
 	}

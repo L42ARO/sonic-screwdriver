@@ -1,6 +1,6 @@
 [project]
 name = "sonicscrew"
-version = "0.1.0"
+version = "0.2.0"
 description = "Typed Python client for the sonic-screwdriver compute-box: turn a legacy program's tasks into async functions."
 requires-python = ">=3.10"
 license = "MPL-2.0"

@@ -63,6 +63,7 @@ type runOptions struct {
 	machine        string
 	idempotencyKey string
 	onStep         func(Step)
+	batch          *BatchOptions
 }
 
 // OnMachine runs the job on a machine other than the project's default.

@@ -71,3 +71,63 @@ change, err := UpdateBalance.Run(ctx, UpdateBalanceInput{PatientID: "P-1004"})
 Install with `go get github.com/L42ARO/sonic-screwdriver/sdk/go` and import it as
 `sonic "github.com/L42ARO/sonic-screwdriver/sdk/go"`. Apps in this repo use the local copy
 through a `replace` directive in their `go.mod`.
+
+## Batch retrieval and migrations
+
+Declare a slice-output operation using the same `Define` API. For example,
+`transactions := sonic.Define[struct{}, []Transaction](ledger, spec)`, where
+`Transaction` has JSON-tagged source fields and `spec.Instructions` is the navigation
+guide. Sync it with `ledger.Sync(ctx)`.
+
+```go
+batch, err := transactions.Batch(ctx, struct{}{}, sonic.BatchOptions{
+    Limit: 10, Key: "id", Instruction: "Get the first 10 entries",
+})
+if err != nil { return err }
+// batch.Records is []Transaction; batch.Partial() and batch.Error expose saved failures.
+
+migration, err := transactions.Migrate(ctx, struct{}{}, sonic.MigrationOptions{
+    BatchSize: 10, Key: "id", Instruction: "Extract every entry", MaxBatches: 1000,
+})
+if err != nil { return err }
+fmt.Println(migration.ID) // persist for restart/reconnect
+for batch, err := range migration.Batches(ctx) {
+    if err != nil { return err }
+    if err = destination.UpsertMany(batch.Records); err != nil { return err }
+    if err = batch.Ack(ctx); err != nil { return err }
+    if batch.Partial() { return batch.Error } // records committed; original failure remains
+}
+
+// Resume with the declared output type, or recover an old job without UI execution:
+resumed, err := transactions.Resume(ctx, savedSessionID, sonic.ResumeOptions{})
+recovered, err := transactions.RecoverBatch(ctx, savedJobID)
+```
+
+`Next(ctx)` is also available and returns `io.EOF` at completion. Use one goroutine
+per iterator. `Project.Resume` returns a migration of `[]map[string]any`; prefer the
+operation's `Resume` for the declared slice type and operation-scope validation.
+
+The record bound is not a page number. A job may yield fewer records (including zero
+while checking missing candidates) near execution limits. `Done` means the requested
+scope is exhausted; `Reason` explains why it stopped. The backend carries the scratchpad
+and bounded conversation history across jobs. Revisit decisions remain prompt guidance.
+
+The caller owns destination storage. Delivery is **at least once**; upsert by source
+identity or persist `(sessionID, jobID)` receipts. Unacknowledged output replays, and
+`Ack` is idempotent. Failed jobs with saved records return a batch with `Partial()==true`,
+`Error` set, and `Done==false`; the method's error is nil so records reach the normal
+storage path. Failures with no records return an error directly. A partial receipt does
+not advance the failed navigation checkpoint. After ack, `Next` returns the original
+failure unless `migration.Retry()` explicitly requests another attempt. Retry can
+reread source records; destination writes must tolerate repeats.
+
+`MaxBatches` bounds each iterator (zero defaults to 1000, negative is invalid); reaching
+it leaves the session resumable. `OnMachine` and `OnStep` work with extraction calls;
+`IdempotencyKey` is for standalone jobs, not session creation. Contexts bound HTTP
+requests and streams; the backend can finish a running job after a client disconnects.
+The server validates schemas; the SDK checks the batch envelope and decodes records
+into the declared Go slice. Server time, step and spend limits still apply. These are
+extraction helpers, not automatic retries for UI writes.
+
+See [the storage-callback example](examples/extraction/extraction.go). Run checks with
+`go test -race ./...`.

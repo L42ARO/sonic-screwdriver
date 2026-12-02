@@ -18,3 +18,5 @@ export { Sonic, Machine, DEFAULT_URL } from "./client.js";
 export type { Program, InstalledProgram, MachineOptions } from "./client.js";
 export type { Definition, Operation, OperationSpec, RunOptions, SonicOptions, Step } from "./client.js";
 export { SonicError } from "./errors.js";
+export { Batch, Migration } from "./extraction.js";
+export type { BatchOptions, MigrationOptions } from "./extraction.js";

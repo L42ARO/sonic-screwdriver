@@ -9,11 +9,12 @@ class SonicError(Exception):
     output_invalid, cancelled.
     """
 
-    def __init__(self, code: str, message: str, job_id: str | None = None):
+    def __init__(self, code: str, message: str, job_id: str | None = None, *, partial_records=None):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.job_id = job_id
+        self.partial_records = partial_records or []
 
     @classmethod
     def from_response(cls, r: httpx.Response) -> "SonicError":

@@ -1,0 +1,2 @@
+# Development-only; not required by any SDK or desktop app.
+matplotlib>=3.10,<4

@@ -14,9 +14,10 @@ import (
 // machine_offline, machine_busy, machine_disconnected, timeout, agent_gave_up,
 // output_invalid, cancelled.
 type Error struct {
-	Code    string
-	Message string
-	JobID   string
+	Code           string
+	Message        string
+	JobID          string
+	PartialRecords json.RawMessage
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }

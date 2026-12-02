@@ -83,5 +83,64 @@ const change = await updateBalance({ patientId: "P-1004", balance: 0 }); // type
   example `http://localhost:8080`) to use your own.
 - Zod 4 is a peer dependency, so the SDK uses the app's own copy.
 
-Build: `npm install && npm run build`. Apps in this repo install it with
+## Batch retrieval and migrations
+
+An array-output operation shares one navigation guide and schema across both modes:
+
+```ts
+const transactions = ledger.operation({
+  name: "transactions", description: "Read entries",
+  instructions: "Open LedgerDesk. Scroll the register; double-click a row for full details. Use the entry reference as id. Do not edit records.",
+  input: z.object({}),
+  output: z.array(z.object({ id: z.string(), date: z.string(), vendor: z.string(), total: z.string() })),
+});
+await ledger.sync();
+
+const batch = await transactions.batch({}, {
+  limit: 10, key: "id", instruction: "Get the first 10 entries",
+});
+
+const migration = await transactions.migrate({}, {
+  batchSize: 10, key: "id", instruction: "Extract every entry",
+  maxBatches: 1000,
+});
+console.log(migration.id); // persist for reconnect/restart
+for await (const batch of migration) {
+  await destination.upsertMany(batch.records);
+  await batch.ack(); // only after destination commit
+  if (batch.partial) throw batch.error; // records survive; original failure stays visible
+}
+
+// Declare the same operation for schema validation and inferred record types:
+const resumed = await transactions.resume(savedSessionId);
+const recovered = await transactions.recoverBatch(savedJobId); // no UI rerun
+```
+
+`limit`/`batchSize` are record bounds, not page numbers. Jobs can yield fewer records
+near execution limits; an empty batch can represent progress through absent IDs.
+`done` means the whole requested scope is exhausted, not merely that one batch ended.
+Revisiting is prompt guidance, not a mandatory second pass. Source discovery and
+navigation come from the developer's guide, not a built-in application adapter.
+
+The backend persists a scratchpad and bounded conversation history across migration
+jobs. The caller owns destination storage. Delivery is **at least once**: upsert by
+source identity and/or store `(sessionId, jobId)` receipts. Unacknowledged batches replay;
+`ack()` is idempotent. Failed jobs with saved records yield `partial=true`, `error`
+and `done=false`. Partial acknowledgment records delivery without committing failed
+navigation state. Subsequent iteration raises the original error; call
+`migration.retry()` explicitly to retry from the last successful checkpoint. Failures
+without records raise immediately. Retry can reread records, so destination writes
+must tolerate repeats.
+
+`ledger.resume(id)` also works; it returns `Migration<unknown[]>` and uses the locally
+declared schema when available. Prefer `transactions.resume(id)` for inferred types and
+operation-scope checking. `maxBatches` limits each iterator (default 1000); reaching it
+leaves the session resumable. `machine` and `onStep` are supported in extraction options;
+`idempotencyKey` applies to standalone batch calls. These helpers are for reads, not
+replaying non-idempotent UI writes. Server job time, step and spend limits still apply.
+
+See [the typed storage-callback example](examples/extraction.ts).
+
+Build: `npm install && npm run build`. Test: `npm test` (HTTP/SSE behavior plus type checks).
+Apps in this repo install it with
 `"sonic-screwdriver": "file:../../sdk/typescript"` and `install-links=true` in `.npmrc`.

@@ -54,6 +54,10 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /v1/projects/{project}/operations/{name}/jobs", d.api(d.createJob))
 	mux.HandleFunc("GET /v1/jobs/{id}", d.api(d.getJob))
 	mux.HandleFunc("GET /v1/jobs/{id}/events", d.api(d.jobEvents))
+	mux.HandleFunc("POST /v1/projects/{project}/operations/{name}/sessions", d.api(d.createSession))
+	mux.HandleFunc("GET /v1/sessions/{id}", d.api(d.getSession))
+	mux.HandleFunc("POST /v1/sessions/{id}/next", d.api(d.nextSession))
+	mux.HandleFunc("POST /v1/sessions/{id}/ack", d.api(d.ackSession))
 	mux.HandleFunc("GET /v1/machines", d.api(d.listMachines))
 	mux.HandleFunc("GET /v1/usage", d.api(d.usage))
 

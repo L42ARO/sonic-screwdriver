@@ -100,6 +100,7 @@ class Sonic:
         machine: str | None = None,
         idempotency_key: str | None = None,
         on_step: Callable[[Step], None] | None = None,
+        batch: dict[str, Any] | None = None,
     ) -> tuple[Any, str | None]:
         """Start a job and follow its event stream to the end. Returns (output, job id)."""
         machine = machine or self.machine
@@ -111,7 +112,10 @@ class Sonic:
         path = f"/v1/projects/{self.project}/operations/{name}/jobs"
         job_id = None
         try:
-            async with self.http.stream("POST", path, json={"machine": machine, "input": input}, headers=headers) as r:
+            payload = {"machine": machine, "input": input}
+            if batch is not None:
+                payload["batch"] = batch
+            async with self.http.stream("POST", path, json=payload, headers=headers) as r:
                 if r.status_code >= 400:
                     await r.aread()
                     raise SonicError.from_response(r)
@@ -123,10 +127,40 @@ class Sonic:
                         return data["output"], job_id
                     elif event in ("failed", "cancelled"):
                         err = data.get("error") or {"code": event, "message": f"job {event}"}
-                        raise SonicError(err["code"], err["message"], job_id)
+                        raise SonicError(err["code"], err["message"], job_id, partial_records=data.get("partial_records"))
         except httpx.TransportError as e:
             raise SonicError("unreachable", f"compute-box at {self.url}: {e}", job_id) from e
         raise SonicError("machine_disconnected", "the job's stream ended before it finished", job_id)
+
+    async def follow_job(self, job_id: str, *, on_step: Callable[[Step], None] | None = None) -> Any:
+        """Follow or replay an existing job. Safe after a lost submission response."""
+        try:
+            async with self.http.stream("GET", f"/v1/jobs/{job_id}/events") as r:
+                if r.status_code >= 400:
+                    await r.aread()
+                    raise SonicError.from_response(r)
+                async for event, data in _sse.events(r):
+                    if event == "step" and on_step:
+                        on_step(Step(data["n"], data["description"]))
+                    if event == "succeeded":
+                        return data["output"]
+                    if event in ("failed", "cancelled"):
+                        error = data.get("error") or {"code": event, "message": event}
+                        raise SonicError(error["code"], error["message"], job_id, partial_records=data.get("partial_records"))
+        except httpx.TransportError as e:
+            raise SonicError("unreachable", str(e), job_id) from e
+        raise SonicError("stream_interrupted", "Reconnect to the same job; it may still be running", job_id)
+
+    async def resume(self, session_id: str, *, max_batches: int = 1000,
+                     on_step: Callable[[Step], None] | None = None):
+        """Resume a migration. Declare its operation first to receive typed records."""
+        from sonic_screwdriver.extraction import Migration
+        response = await self._request("GET", f"/v1/sessions/{session_id}")
+        data = response.json()
+        if data["project"] != self.project:
+            raise SonicError("invalid_input", "session belongs to another project")
+        operation = self.operations.get(data["operation"])
+        return Migration(self, data, operation.output if operation else None, max_batches=max_batches, on_step=on_step)
 
     async def aclose(self) -> None:
         if self._http:
