@@ -26,6 +26,7 @@ def duration(seconds):
 
 
 def render(snapshot, mode):
+    plt.rcParams.update({"font.family": "DejaVu Sans", "svg.fonttype": "none", "svg.hashsalt": "sonic-benchmark"})
     historical = "before" in snapshot["phase"].lower()
     cases = [r for r in snapshot["cases"] if r["mode"] == mode]
     title = "Batch requests" if mode == "batch" else "Migrations"
@@ -95,6 +96,8 @@ def render(snapshot, mode):
     metadata = {"Title": f"{title}: extraction benchmark {snapshot['date']}", "Description": metric,
                 "Date": None, "Creator": "sonic-screwdriver benchmark plotter"}
     fig.savefig(OUTPUT / f"{mode}-performance.svg", metadata=metadata)
+    svg = OUTPUT / f"{mode}-performance.svg"
+    svg.write_text("\n".join(line.rstrip() for line in svg.read_text(encoding="utf-8").splitlines()) + "\n", encoding="utf-8")
     fig.savefig(PREVIEW / f"{mode}-performance.png", dpi=150)
     plt.close(fig)
 
