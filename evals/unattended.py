@@ -23,7 +23,16 @@ PROGRAMS = ("dentasoft", "stockpilot", "ledgerdesk", "permitvault")
 def write_json(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    # Windows readers and virus scanners can briefly deny replacement of an open
+    # file. A status-reader race must not terminate an hours-long desktop run.
+    for attempt in range(12):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if attempt == 11:
+                raise
+            time.sleep(min(0.05 * (attempt + 1), 0.5))
 
 
 def supervise(args):
@@ -45,7 +54,10 @@ def supervise(args):
 
     def heartbeat():
         state["heartbeat_at"] = datetime.now(timezone.utc).isoformat()
-        write_json(state_path, state)
+        try:
+            write_json(state_path, state)
+        except PermissionError:
+            print("Warning: supervisor status file is temporarily locked; evaluation continues", flush=True)
         if (RESULTS / f"{args.run_id}.stop").exists():
             raise RuntimeError("Stop file requested cancellation")
         if time.monotonic() >= deadline:

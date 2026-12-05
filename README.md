@@ -122,41 +122,33 @@ the agent, self-hosting, and security.
 
 ## Extraction performance
 
-These are **historical baseline measurements from November 30, 2026**, using the Python
-client with `gpt-6-luna`, low reasoning, and one recorded run per target and mode.
-They measure the model/UI workflow, **not relative Python, TypeScript or Go SDK speed**.
-Underfilled requests and failed migrations are included.
+Latest desktop rerun: **2026-12-02**, Python client, `gpt-6-luna`, low reasoning, one run per app and mode.
+These measure model/UI extraction, not relative SDK speed. Migration had no ten-minute cutoff; individual job limits still applied. Incomplete runs and incorrect completion claims remain visible.
 
-Batch requests asked for five records. The left panel shows the fraction captured
-correctly and delivered; the right panel shows correct delivered records per minute.
+**Harness interruption:** a Windows status-file sharing violation stopped the evaluator during PermitVault migration. Its saved destination is scored as incomplete; this is not a completed migration or a model-only failure. No desktop work was rerun during offline recovery.
 
-![Batch baseline: DentaSoft delivered 2 of 5 requested records, StockPilot 5 of 5, LedgerDesk 5 of 5, and PermitVault 0 of 5.](.github/benchmarks/batch-performance.svg)
+![Batch retrieval: correct unique records out of five requested, and throughput.](.github/benchmarks/batch-performance.svg)
 
-Migration coverage uses the entire synthetic source as its denominator. The nominal
-600-second budget was checked between jobs, so a run could exceed it by an active job
-or fail earlier. Only StockPilot completed its full source in this baseline.
+![Migration: correct unique records out of the entire source, and throughput.](.github/benchmarks/migration-performance.svg)
 
-![Migration baseline: DentaSoft delivered 0 of 12 records, StockPilot 46 of 46, LedgerDesk 10 of 384, and PermitVault 3 of 72.](.github/benchmarks/migration-performance.svg)
+| Program | Mode | Delivered / source | Correct entire records | Fields / retrieved | Outcome |
+|---|---|---:|---:|---:|---|
+| dentasoft | batch | 3 / 12 | 3 | 100.00% | Underfilled |
+| stockpilot | batch | 5 / 46 | 5 | 100.00% | completed |
+| ledgerdesk | batch | 5 / 384 | 5 | 100.00% | completed |
+| permitvault | batch | 2 / 72 | 2 | 100.00% | Underfilled |
+| dentasoft | migration | 12 / 12 | 11 | 99.31% | incomplete |
+| stockpilot | migration | 31 / 46 | 31 | 100.00% | Incorrect completion claim |
+| ledgerdesk | migration | 39 / 384 | 39 | 100.00% | incomplete |
+| permitvault | migration | 3 / 72 | 3 | 100.00% | Harness interrupted |
 
-**Captured** means a complete record saved by the agent and checked against the fixture.
-**Delivered** means it reached the SDK destination in that original run. Failed-job drafts
-were audited afterward; offline recovery is not reclassified as original delivery.
-All delivered baseline records matched every requested field; empty deliveries have
-no accuracy score. PermitVault's scope was `PV-0000` through `PV-0999`, not an unknown
-unbounded archive.
+Batch requests asked for **five records**; their source coverage is not a request for full migration. Correct-record chart counts require every requested field to match. Field accuracy on retrieved records excludes missing records; the snapshot also reports full-source field accuracy, including missing records.
 
-The baseline predates the partial-result delivery fix and later foreground-input guard.
-The full four-target matrix has **not** been rerun after those fixes. Subsequent focused
-desktop checks verified the corrected delivery path:
+A migration is reported complete only when the agent declares exhaustion and all source identities are present. The agent's `done` claim alone does not prove completeness. PermitVault covers the bounded range `PV-0000` through `PV-0999`, not an unknown archive.
 
-| Post-fix DentaSoft desktop check | Captured → delivered | Field accuracy | Result |
-|---|---:|---:|---|
-| Normal one-patient extraction | 1 → 1 | 12/12 correct | Passed |
-| Disconnect agent after capture | 1 → 1 | 12/12 correct | Partial output delivered and replayed; failed checkpoint stayed uncommitted |
+Captured drafts and caller-owned destinations were checked against the synthetic fixtures. Destination writes precede acknowledgment. These results establish current limitations; full migration reliability is still under development.
 
-Those checks validate delivery, not full-source migration completeness. For the data,
-method and reproduction commands, see the [benchmark snapshot](evals/benchmarks/2026-11-30-baseline.json)
-and [benchmark notes](evals/benchmarks/README.md).
+See the [latest aggregate snapshot](evals/benchmarks/latest.json), [historical baseline](evals/benchmarks/2026-11-30-baseline.json), and [methodology](evals/benchmarks/README.md).
 
 ## Quick start
 

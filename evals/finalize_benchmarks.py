@@ -19,7 +19,8 @@ def exact_count(metrics):
 
 def finalize(run_id):
     supervisor = json.loads((RESULTS / f"{run_id}.supervisor.json").read_text())
-    if supervisor["status"] != "finished" or not supervisor.get("children_stopped"):
+    interrupted = supervisor["status"] == "stopped"
+    if supervisor["status"] not in ("finished", "stopped") or not supervisor.get("children_stopped"):
         raise ValueError("Evaluation must finish all eight cases and stop its children before publishing")
     report_path = RESULTS / f"{run_id}-extraction-report.json"
     raw = report_path.read_bytes()
@@ -27,11 +28,17 @@ def finalize(run_id):
     required = {(program, mode) for program in SPECS for mode in ("batch", "migration")}
     if len(report["results"]) != 8 or {(r["program"], r["mode"]) for r in report["results"]} != required:
         raise ValueError("Expected exactly one result for every program and mode")
+    if interrupted and sum(bool(r.get("interrupted_by_supervisor")) for r in report["results"]) != 1:
+        raise ValueError("Stopped evaluation needs one explicitly recovered interrupted case")
     cases = []
     database = RESULTS / f"{run_id}-runtime/compute-box.db"
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         for result in report["results"]:
             program, mode = result["program"], result["mode"]
+            interrupted_case = bool(result.get("interrupted_by_supervisor"))
+            if interrupted_case and (not interrupted or result["completed"] or result["status"] != "incomplete"
+                                     or supervisor.get("active_case") != f"{program}/{mode}"):
+                raise ValueError("Interrupted-case evidence disagrees with supervisor")
             if result["source_changed"]:
                 raise ValueError(f"Source data changed for {program}/{mode}")
             expected = fixtures(program)
@@ -44,7 +51,7 @@ def finalize(run_id):
             captured = []
             for job in result["jobs"]:
                 row = db.execute("SELECT status,output,agent_state FROM jobs WHERE id=?", (job,)).fetchone()
-                if row is None or row[0] in ("running", "queued"):
+                if row is None or (row[0] in ("running", "queued") and not interrupted_case):
                     raise ValueError("Missing or unfinished job in final report")
                 data = json.loads(row[1] or "{}") if row[0] == "succeeded" else json.loads(row[2] or "{}")
                 captured.extend(data.get("records", []))
@@ -72,6 +79,7 @@ def finalize(run_id):
                 "false_completion": mode == "migration" and claimed and not source_complete,
                 "failure_code": (result.get("error") or {}).get("code"),
                 "resume_replay_verified": result["resume_replay_verified"],
+                "evaluation_interrupted": interrupted_case,
             })
     first = report["results"][0]
     snapshot = {"date": supervisor["started_at"][:10], "source_run": run_id,
@@ -79,6 +87,7 @@ def finalize(run_id):
         "phase": "Full desktop rerun after partial-result delivery fix and foreground-input guard",
         "client": "Python", "model": first["model"], "reasoning": first["reasoning"],
         "repeats_per_case": 1, "batch_size": first["batch_size"],
+        "evaluation_harness_interrupted": interrupted,
         "migration_budget_seconds": 0,
         "budget_note": "No ten-minute cutoff. Per-job execution limits, 1000-batch migration limit, $50 model cap and 24-hour supervisor limit apply.",
         "cases": cases}
@@ -96,6 +105,10 @@ def finalize(run_id):
         "|---|---|---:|---:|---:|---|"]
     for case in cases:
         outcome = "Incorrect completion claim" if case["false_completion"] else case["status"]
+        if case["evaluation_interrupted"]:
+            outcome = "Harness interrupted"
+        elif case["mode"] == "batch" and case["matched_delivered_unique_records"] < case["requested_records"]:
+            outcome = "Underfilled"
         fields = case["delivered_field_accuracy_pct"]
         accuracy = f"{fields:.2f}%" if fields is not None else "n/a"
         lines.append(f"| {case['program']} | {case['mode']} | {case['matched_delivered_unique_records']} / {case['expected_records']} | {case['correct_delivered_unique_records']} | {accuracy} | {outcome} |")
@@ -103,6 +116,8 @@ def finalize(run_id):
         "A migration is reported complete only when the agent declares exhaustion and all source identities are present. The agent's `done` claim alone does not prove completeness. PermitVault covers the bounded range `PV-0000` through `PV-0999`, not an unknown archive.", "",
         "Captured drafts and caller-owned destinations were checked against the synthetic fixtures. Destination writes precede acknowledgment. These results establish current limitations; full migration reliability is still under development.", "",
         "See the [latest aggregate snapshot](evals/benchmarks/latest.json), [historical baseline](evals/benchmarks/2026-11-30-baseline.json), and [methodology](evals/benchmarks/README.md).", "", ""]
+    if interrupted:
+        lines[5:5] = ["**Harness interruption:** a Windows status-file sharing violation stopped the evaluator during PermitVault migration. Its saved destination is scored as incomplete; this is not a completed migration or a model-only failure. No desktop work was rerun during offline recovery.", ""]
     readme.write_text(text[:start] + "\n".join(lines) + text[end:], encoding="utf-8")
     from plot_benchmarks import render
     for mode in ("batch", "migration"):

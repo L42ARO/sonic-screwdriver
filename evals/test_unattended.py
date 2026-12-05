@@ -10,6 +10,21 @@ import unattended
 
 
 class SupervisorTests(unittest.TestCase):
+    def test_status_replace_retries_windows_reader_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "status.json"
+            original = Path.replace
+            attempts = []
+            def replace(source, target):
+                attempts.append(source)
+                if len(attempts) < 3:
+                    raise PermissionError("Windows sharing violation")
+                return original(source, target)
+            with patch.object(Path, "replace", replace), patch.object(unattended.time, "sleep"):
+                unattended.write_json(path, {"status": "running"})
+            self.assertEqual(len(attempts), 3)
+            self.assertEqual(json.loads(path.read_text()), {"status": "running"})
+
     def test_all_cases_continue_and_children_are_stopped_even_after_runner_error(self):
         for fail_first in (False, True):
             with self.subTest(fail_first=fail_first), tempfile.TemporaryDirectory() as directory:

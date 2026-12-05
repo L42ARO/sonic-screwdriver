@@ -54,6 +54,20 @@ class FinalizationTests(unittest.TestCase):
                 self.assertNotIn("private-record", public)
                 self.assertNotIn("secret payload", public)
                 self.assertIn("Incorrect completion claim", (root / "README.md").read_text())
+                # An interrupted job can be audited only with explicit stopped-harness evidence.
+                (results / "test.supervisor.json").write_text(json.dumps({"status": "stopped",
+                    "children_stopped": True, "started_at": "2026-12-02T00:00:00Z", "active_case": "permitvault/migration"}))
+                with self.assertRaisesRegex(ValueError, "explicitly recovered"):
+                    finalizer.finalize("test")
+                reports[-1].update(interrupted_by_supervisor=True, completed=False, status="incomplete")
+                (results / "test-extraction-report.json").write_text(json.dumps({"results": reports}))
+                with closing(sqlite3.connect(runtime / "compute-box.db")) as db:
+                    db.execute("UPDATE jobs SET status='running',agent_state=? WHERE id='permitvault-migration'",
+                               (json.dumps({"records": expected[:1]}),))
+                    db.commit()
+                recovered = finalizer.finalize("test")
+                self.assertTrue(recovered["evaluation_harness_interrupted"])
+                self.assertTrue(recovered["cases"][-1]["evaluation_interrupted"])
                 # A changed destination must block publication, even if its shape is valid.
                 (results / "test-dentasoft-batch.jsonl").write_text("")
                 with self.assertRaisesRegex(ValueError, "Destination audit"):

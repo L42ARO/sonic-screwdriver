@@ -20,6 +20,15 @@ After an unattended run finishes, publish its aggregate metrics with:
 sdk/python/.venv/Scripts/python.exe evals/finalize_benchmarks.py --run-id <run-id>
 ```
 
+The December 2 rerun attempted all eight cases, but a Windows status-file sharing
+violation stopped the harness during the final PermitVault migration. Its three
+already-delivered records were scored offline from the unchanged caller destination;
+persisted running-job drafts were audited without treating that job as successful.
+The supervisor remains recorded as stopped, and the snapshot marks the interruption.
+No desktop work or model calls were repeated during this recovery. Later supervisor
+writes retry transient Windows sharing violations; a temporarily locked heartbeat
+file no longer terminates the extraction run.
+
 The older snapshot below remains available as historical evidence.
 
 `2026-11-30-baseline.json` contains aggregate, fixture-verified metrics from the

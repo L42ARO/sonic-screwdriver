@@ -63,7 +63,9 @@ def render(snapshot, mode):
     throughput.xaxis.set_major_locator(MaxNLocator(4))
     throughput.tick_params(axis="y", left=False, labelleft=False)
     for y, r, n, rate in zip(positions, cases, denominators, rates):
-        if r.get("false_completion"):
+        if r.get("evaluation_interrupted"):
+            status = "harness interrupted"
+        elif r.get("false_completion"):
             status = "false completion"
         elif r["status"] == "incomplete":
             status = "stopped early"
@@ -74,7 +76,7 @@ def render(snapshot, mode):
         throughput.text(rate + maximum * .04, y - .03, f"{rate:.2f} / min", fontsize=10,
                         color="#1e40af", weight="bold", va="center")
         throughput.text(0, y + .40,
-            f"{r['correct_delivered_unique_records']}/{n} delivered · {duration(r['seconds'])} · {status}",
+            f"{r['correct_delivered_unique_records']}/{n} correct · {duration(r['seconds'])} · {status}",
             fontsize=8.8, color="#64748b", va="center")
     for ax in (coverage, throughput):
         ax.set_facecolor("#f8fafc")
